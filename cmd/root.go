@@ -48,6 +48,8 @@ test command line applications or to create demos of command line applications.`
   autotyper -i commands.txt --no-cls
   autotyper -i commands.txt --pre-delay 250 --post-delay 2000
   autotyper -i commands.txt -u bitcanon -H code -p C:\Users\bitcanon\Documents -s bash
+  autotyper -i commands.txt --exec natt --gif demo.gif
+  autotyper -i commands.txt --exec natt --gif demo.gif --frame macos
   autotyper ping one.one.one.one
   cat commands.txt | autotyper`,
 	Version:      "1.0.0",
@@ -82,6 +84,14 @@ test command line applications or to create demos of command line applications.`
 				// into a single string and use that as user input
 				input = strings.Join(args, " ")
 			}
+		}
+
+		// Run a real program in a session instead of simulating a shell
+		if viper.GetString("exec") != "" {
+			return runSession(input)
+		}
+		if viper.GetString("record") != "" || viper.GetString("gif") != "" {
+			return fmt.Errorf("--record and --gif require --exec")
 		}
 
 		// Clear the screen before printing the prompt
@@ -230,6 +240,22 @@ func init() {
 	// Add flags for the option to clear the screen between commands
 	rootCmd.Flags().BoolP("no-cls", "n", false, "disable the clear screen between commands")
 	viper.BindPFlag("no-cls", rootCmd.Flags().Lookup("no-cls"))
+
+	// Flags for running a real program in a session and recording it
+	rootCmd.Flags().StringP("exec", "e", "", "start this program in a terminal session and type the commands into it")
+	viper.BindPFlag("exec", rootCmd.Flags().Lookup("exec"))
+	rootCmd.Flags().String("record", "", "record the session to an asciicast (.cast) file (requires --exec)")
+	viper.BindPFlag("record", rootCmd.Flags().Lookup("record"))
+	rootCmd.Flags().String("gif", "", "render the session to a GIF file (requires --exec)")
+	viper.BindPFlag("gif", rootCmd.Flags().Lookup("gif"))
+	rootCmd.Flags().String("frame", "none", "draw the GIF inside a window: none, macos, gnome or windows (requires --gif)")
+	viper.BindPFlag("frame", rootCmd.Flags().Lookup("frame"))
+	rootCmd.Flags().String("title", "", "window title used with --frame (default: the --exec command)")
+	viper.BindPFlag("title", rootCmd.Flags().Lookup("title"))
+	rootCmd.Flags().Int("cols", 100, "terminal width for --exec sessions")
+	viper.BindPFlag("cols", rootCmd.Flags().Lookup("cols"))
+	rootCmd.Flags().Int("rows", 28, "terminal height for --exec sessions")
+	viper.BindPFlag("rows", rootCmd.Flags().Lookup("rows"))
 }
 
 // initConfig reads in config file and ENV variables if set.
@@ -254,4 +280,71 @@ func initConfig() {
 	if err := viper.ReadInConfig(); err == nil {
 		fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
 	}
+}
+
+// runSession runs the commands in a real program (--exec), optionally
+// recording the session to a .cast file and/or a GIF.
+func runSession(input string) error {
+	cols, rows := viper.GetInt("cols"), viper.GetInt("rows")
+	opts := cli.SessionOptions{
+		Command:   viper.GetString("exec"),
+		Inputs:    strings.Split(strings.ReplaceAll(input, "\r\n", "\n"), "\n"),
+		Cols:      cols,
+		Rows:      rows,
+		CharDelay: time.Duration(viper.GetInt("char-delay")) * time.Millisecond,
+		PreDelay:  time.Duration(viper.GetInt("pre-delay")) * time.Millisecond,
+		PostDelay: time.Duration(viper.GetInt("post-delay")) * time.Millisecond,
+		Out:       os.Stdout,
+	}
+
+	frame, err := cli.ParseFrameStyle(viper.GetString("frame"))
+	if err != nil {
+		return err
+	}
+	title := viper.GetString("title")
+	if title == "" {
+		title = viper.GetString("exec")
+	}
+
+	castPath, gifPath := viper.GetString("record"), viper.GetString("gif")
+	if gifPath != "" {
+		// Resolve the renderer up front so a download failure doesn't waste a recording
+		if _, err := cli.EnsureAgg(os.Stderr); err != nil {
+			return err
+		}
+	}
+	if castPath == "" && gifPath != "" {
+		f, err := os.CreateTemp("", "autotyper-*.cast")
+		if err != nil {
+			return err
+		}
+		f.Close()
+		castPath = f.Name()
+		defer os.Remove(castPath)
+	}
+
+	if castPath != "" {
+		f, err := os.Create(castPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		rec, err := cli.NewCastRecorder(f, cols, rows)
+		if err != nil {
+			return err
+		}
+		opts.Recorder = rec
+	}
+
+	if err := cli.RunSession(opts); err != nil {
+		return err
+	}
+
+	if gifPath != "" {
+		if err := cli.ConvertCastToGIF(castPath, gifPath, os.Stderr); err != nil {
+			return err
+		}
+		return cli.ApplyWindowFrame(gifPath, frame, title)
+	}
+	return nil
 }

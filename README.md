@@ -85,8 +85,24 @@ These commands are executed one-by-one when `autotyper` is run.
   ```
   ![autotyper-example7](docs/img/autotyper-example7.gif)
 
+### Sessions and GIF recording (Linux/macOS/WSL)
+
+Use `--exec` to start a real program in a terminal session and type the commands into it, then record the session as a GIF:
+
+```shell
+autotyper -i commands.txt --exec natt --gif demo.gif --frame macos
+```
+
+The GIF renderer ([agg](https://github.com/asciinema/agg)) is downloaded automatically on first use (checksum-verified, cached in your user cache directory), unless `agg` is already in your PATH. `--record demo.cast` also keeps the raw asciicast recording.
+
 ### Flags
 
+- `--cols int` / `--rows int`: Terminal size for `--exec` sessions (default 100x28).
+- `-e, --exec string`: Start this program in a terminal session and type the commands into it.
+- `--frame string`: Draw the GIF inside a window: none, macos, gnome or windows (default "none").
+- `--gif string`: Render the `--exec` session to a GIF file.
+- `--record string`: Record the `--exec` session to an asciicast (.cast) file.
+- `--title string`: Window title used with `--frame` (default: the `--exec` command).
 - `-c, --char-delay int`: Delay between each character in milliseconds (default 75).
 - `--config string`: Configuration file path (default is $HOME/.autotyper.yaml).
 - `-h, --help`: Display help information.

@@ -1,0 +1,344 @@
+package cli
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/gif"
+	"os"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
+)
+
+// FrameStyle is the window decoration drawn around a GIF.
+type FrameStyle string
+
+const (
+	FrameNone    FrameStyle = "none"
+	FrameMacOS   FrameStyle = "macos"
+	FrameGnome   FrameStyle = "gnome"
+	FrameWindows FrameStyle = "windows"
+)
+
+// ParseFrameStyle validates a --frame flag value.
+func ParseFrameStyle(s string) (FrameStyle, error) {
+	switch FrameStyle(s) {
+	case FrameNone, FrameMacOS, FrameGnome, FrameWindows:
+		return FrameStyle(s), nil
+	}
+	return "", fmt.Errorf("unknown frame %q: use none, macos, gnome or windows", s)
+}
+
+const (
+	frameMargin = 20
+	frameBarH   = 38
+)
+
+type frameTheme struct {
+	radius int
+	bar    color.RGBA
+	title  color.RGBA
+}
+
+var frameThemes = map[FrameStyle]frameTheme{
+	FrameMacOS:   {10, color.RGBA{0x3a, 0x3a, 0x3c, 255}, color.RGBA{0xb4, 0xb4, 0xb8, 255}},
+	FrameGnome:   {12, color.RGBA{0x30, 0x30, 0x34, 255}, color.RGBA{0xf0, 0xf0, 0xf0, 255}},
+	FrameWindows: {8, color.RGBA{0x20, 0x20, 0x20, 255}, color.RGBA{0xe0, 0xe0, 0xe0, 255}},
+}
+
+// ApplyWindowFrame rewrites the GIF at path so that its frames are shown
+// inside a window of the given style. The area around the window is transparent.
+func ApplyWindowFrame(path string, style FrameStyle, title string) error {
+	if style == FrameNone {
+		return nil
+	}
+	theme := frameThemes[style]
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	src, err := gif.DecodeAll(f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if len(src.Image) == 0 {
+		return fmt.Errorf("%s contains no frames", path)
+	}
+
+	cw, ch := src.Config.Width, src.Config.Height
+	W, H := cw+2*frameMargin, ch+frameBarH+2*frameMargin
+	winRect := image.Rect(frameMargin, frameMargin, frameMargin+cw, frameMargin+frameBarH+ch)
+	contentOrigin := image.Pt(frameMargin, frameMargin+frameBarH)
+
+	// Chrome is drawn once as truecolor, then mapped to the shared palette
+	chrome := image.NewRGBA(image.Rect(0, 0, W, H))
+	inside := func(x, y int) bool { return inRoundedRect(x, y, winRect, theme.radius) }
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			if inside(x, y) {
+				chrome.SetRGBA(x, y, theme.bar)
+			}
+		}
+	}
+	drawTitlebar(chrome, style, theme, winRect, title)
+
+	// Shared palette: index 0 is transparent, then chrome, then content colors
+	pal := color.Palette{color.RGBA{}}
+	seen := map[color.RGBA]bool{}
+	add := func(c color.Color) {
+		r, g, b, a := c.RGBA()
+		if a == 0 || len(pal) >= 256 {
+			return
+		}
+		rgba := color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), 255}
+		if !seen[rgba] {
+			seen[rgba] = true
+			pal = append(pal, rgba)
+		}
+	}
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			if c := chrome.RGBAAt(x, y); c.A != 0 {
+				add(c)
+			}
+		}
+	}
+	if src.Config.ColorModel != nil {
+		if p, ok := src.Config.ColorModel.(color.Palette); ok {
+			for _, c := range p {
+				add(c)
+			}
+		}
+	}
+	for _, im := range src.Image {
+		for _, c := range im.Palette {
+			add(c)
+		}
+	}
+
+	cache := map[color.RGBA]uint8{}
+	nearest := func(c color.RGBA) uint8 {
+		if i, ok := cache[c]; ok {
+			return i
+		}
+		best, bestD := 1, int(^uint(0)>>1)
+		for i := 1; i < len(pal); i++ {
+			p := pal[i].(color.RGBA)
+			dr, dg, db := int(p.R)-int(c.R), int(p.G)-int(c.G), int(p.B)-int(c.B)
+			if d := dr*dr + dg*dg + db*db; d < bestD {
+				best, bestD = i, d
+			}
+		}
+		cache[c] = uint8(best)
+		return uint8(best)
+	}
+
+	base := image.NewPaletted(image.Rect(0, 0, W, H), pal)
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			if c := chrome.RGBAAt(x, y); c.A != 0 {
+				base.SetColorIndex(x, y, nearest(c))
+			}
+		}
+	}
+
+	// Composite the source frames onto a canvas, honouring disposal methods
+	canvas := image.NewRGBA(image.Rect(0, 0, cw, ch))
+	first := src.Image[0].Palette[0]
+	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(first), image.Point{}, draw.Src)
+
+	out := &gif.GIF{LoopCount: src.LoopCount, Config: image.Config{ColorModel: pal, Width: W, Height: H}}
+	var prev *image.Paletted
+	for i, fr := range src.Image {
+		var saved *image.RGBA
+		if i < len(src.Disposal) && src.Disposal[i] == gif.DisposalPrevious {
+			saved = image.NewRGBA(canvas.Bounds())
+			copy(saved.Pix, canvas.Pix)
+		}
+		draw.Draw(canvas, fr.Bounds(), fr, fr.Bounds().Min, draw.Over)
+
+		cur := image.NewPaletted(base.Rect, pal)
+		copy(cur.Pix, base.Pix)
+		for y := 0; y < ch; y++ {
+			for x := 0; x < cw; x++ {
+				dx, dy := x+contentOrigin.X, y+contentOrigin.Y
+				if !inside(dx, dy) {
+					continue
+				}
+				c := canvas.RGBAAt(x, y)
+				c.A = 255
+				cur.SetColorIndex(dx, dy, nearest(c))
+			}
+		}
+
+		delay := src.Delay[i]
+		if prev == nil {
+			out.Image = append(out.Image, cur)
+			out.Delay = append(out.Delay, delay)
+			out.Disposal = append(out.Disposal, gif.DisposalNone)
+		} else if box := diffBounds(prev, cur); box.Empty() {
+			out.Delay[len(out.Delay)-1] += delay
+		} else {
+			part := image.NewPaletted(box, pal)
+			for y := box.Min.Y; y < box.Max.Y; y++ {
+				for x := box.Min.X; x < box.Max.X; x++ {
+					part.SetColorIndex(x, y, cur.ColorIndexAt(x, y))
+				}
+			}
+			out.Image = append(out.Image, part)
+			out.Delay = append(out.Delay, delay)
+			out.Disposal = append(out.Disposal, gif.DisposalNone)
+		}
+		prev = cur
+
+		if i < len(src.Disposal) {
+			switch src.Disposal[i] {
+			case gif.DisposalBackground:
+				draw.Draw(canvas, fr.Bounds(), image.NewUniform(first), image.Point{}, draw.Src)
+			case gif.DisposalPrevious:
+				copy(canvas.Pix, saved.Pix)
+			}
+		}
+	}
+
+	w, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := gif.EncodeAll(w, out); err != nil {
+		w.Close()
+		return err
+	}
+	return w.Close()
+}
+
+func diffBounds(a, b *image.Paletted) image.Rectangle {
+	box := image.Rectangle{}
+	r := a.Rect
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		ra := a.Pix[(y-r.Min.Y)*a.Stride : (y-r.Min.Y)*a.Stride+r.Dx()]
+		rb := b.Pix[(y-r.Min.Y)*b.Stride : (y-r.Min.Y)*b.Stride+r.Dx()]
+		for x := range ra {
+			if ra[x] != rb[x] {
+				box = box.Union(image.Rect(x+r.Min.X, y, x+r.Min.X+1, y+1))
+			}
+		}
+	}
+	return box
+}
+
+func inRoundedRect(x, y int, r image.Rectangle, rad int) bool {
+	if x < r.Min.X || x >= r.Max.X || y < r.Min.Y || y >= r.Max.Y {
+		return false
+	}
+	cx, cy := x, y
+	switch {
+	case x < r.Min.X+rad:
+		cx = r.Min.X + rad
+	case x >= r.Max.X-rad:
+		cx = r.Max.X - rad - 1
+	}
+	switch {
+	case y < r.Min.Y+rad:
+		cy = r.Min.Y + rad
+	case y >= r.Max.Y-rad:
+		cy = r.Max.Y - rad - 1
+	}
+	dx, dy := x-cx, y-cy
+	return dx*dx+dy*dy <= rad*rad
+}
+
+func fillCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
+	for y := cy - r; y <= cy+r; y++ {
+		for x := cx - r; x <= cx+r; x++ {
+			if (x-cx)*(x-cx)+(y-cy)*(y-cy) <= r*r {
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+}
+
+func drawLine(img *image.RGBA, x0, y0, x1, y1 int, c color.RGBA) {
+	dx, dy := x1-x0, y1-y0
+	steps := max(abs(dx), abs(dy))
+	for i := 0; i <= steps; i++ {
+		x, y := x0, y0
+		if steps > 0 {
+			x, y = x0+dx*i/steps, y0+dy*i/steps
+		}
+		img.SetRGBA(x, y, c)
+	}
+}
+
+func abs(a int) int {
+	if a < 0 {
+		return -a
+	}
+	return a
+}
+
+func drawText(img *image.RGBA, text string, x, baselineY int, c color.RGBA) {
+	d := font.Drawer{Dst: img, Src: image.NewUniform(c), Face: basicfont.Face7x13,
+		Dot: fixed.P(x, baselineY)}
+	d.DrawString(text)
+}
+
+func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image.Rectangle, title string) {
+	cy := win.Min.Y + frameBarH/2
+	textW := len(title) * 7
+	textY := cy + 5
+	white := color.RGBA{0xf5, 0xf5, 0xf5, 255}
+
+	switch style {
+	case FrameMacOS:
+		for i, c := range []color.RGBA{{0xff, 0x5f, 0x57, 255}, {0xfe, 0xbc, 0x2e, 255}, {0x28, 0xc8, 0x40, 255}} {
+			fillCircle(img, win.Min.X+20+i*22, cy, 6, c)
+		}
+		drawText(img, title, win.Min.X+(win.Dx()-textW)/2, textY, theme.title)
+	case FrameGnome:
+		drawText(img, title, win.Min.X+(win.Dx()-textW)/2, textY, theme.title)
+		btn := color.RGBA{0x4a, 0x4a, 0x50, 255}
+		for i := 0; i < 3; i++ {
+			x := win.Max.X - 24 - (2-i)*30
+			fillCircle(img, x, cy, 10, btn)
+			switch i {
+			case 0:
+				drawLine(img, x-4, cy+3, x+4, cy+3, white)
+			case 1:
+				for k := -4; k <= 4; k++ {
+					img.SetRGBA(x+k, cy-4, white)
+					img.SetRGBA(x+k, cy+4, white)
+					img.SetRGBA(x-4, cy+k, white)
+					img.SetRGBA(x+4, cy+k, white)
+				}
+			case 2:
+				drawLine(img, x-4, cy-4, x+4, cy+4, white)
+				drawLine(img, x-4, cy+4, x+4, cy-4, white)
+			}
+		}
+	case FrameWindows:
+		drawText(img, title, win.Min.X+14, textY, theme.title)
+		for i := 0; i < 3; i++ {
+			x := win.Max.X - 23 - (2-i)*46
+			switch i {
+			case 0:
+				drawLine(img, x-5, cy, x+5, cy, white)
+			case 1:
+				for k := -5; k <= 5; k++ {
+					img.SetRGBA(x+k, cy-5, white)
+					img.SetRGBA(x+k, cy+5, white)
+					img.SetRGBA(x-5, cy+k, white)
+					img.SetRGBA(x+5, cy+k, white)
+				}
+			case 2:
+				drawLine(img, x-5, cy-5, x+5, cy+5, white)
+				drawLine(img, x-5, cy+5, x+5, cy-5, white)
+			}
+		}
+	}
+}
