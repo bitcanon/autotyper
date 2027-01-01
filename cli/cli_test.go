@@ -1,11 +1,60 @@
 package cli_test
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/bitcanon/autotyper/cli"
 )
+
+func TestConvertCastToGIFRendererErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake renderer uses a shell script")
+	}
+
+	tests := []struct {
+		name       string
+		diagnostic string
+		exitCode   int
+		wantHint   bool
+	}{
+		{"missing font", "Error: no faces matching font family options", 1, true},
+		{"other failure", "Error: invalid cast", 1, false},
+		{"success", "no faces matching font family options", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s' >&2\nexit %d\n", tt.diagnostic, tt.exitCode)
+			if err := os.WriteFile(filepath.Join(dir, "agg"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			var status bytes.Buffer
+			err := cli.ConvertCastToGIF("demo.cast", "demo.gif", &status)
+			if tt.exitCode == 0 {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("expected renderer exit error, got %v", err)
+			}
+			if got := strings.Contains(err.Error(), "sudo apt install fonts-dejavu-core"); got != tt.wantHint {
+				t.Errorf("font hint present = %v, want %v; error: %v", got, tt.wantHint, err)
+			}
+		})
+	}
+}
 
 // TestProcessStdin tests the ProcessStdin function
 // by redirecting stdin to a pipe and writing test

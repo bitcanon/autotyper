@@ -95,6 +95,8 @@ autotyper -i commands.txt --exec natt --gif demo.gif --frame macos
 
 The GIF renderer ([agg](https://github.com/asciinema/agg)) is downloaded automatically on first use (checksum-verified, cached in your user cache directory), unless `agg` is already in your PATH. `--record demo.cast` also keeps the raw asciicast recording.
 
+GIF rendering requires a supported monospace font, such as DejaVu Sans Mono. On Debian/Ubuntu, install it with `sudo apt install fonts-dejavu-core` if the renderer cannot find a font.
+
 ### Flags
 
 - `--cols int` / `--rows int`: Terminal size for `--exec` sessions (default 100x28).

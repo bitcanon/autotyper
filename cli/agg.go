@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -111,6 +113,13 @@ func ConvertCastToGIF(castPath, gifPath string, status io.Writer) error {
 	}
 	fmt.Fprintf(status, "Rendering %s...\n", gifPath)
 	cmd := exec.Command(agg, castPath, gifPath)
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	var stderr bytes.Buffer
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	if err := cmd.Run(); err != nil {
+		if strings.Contains(stderr.String(), "no faces matching font family options") {
+			return fmt.Errorf("GIF renderer could not find a matching font; install a monospace font such as DejaVu Sans Mono (Debian/Ubuntu: sudo apt install fonts-dejavu-core): %w", err)
+		}
+		return err
+	}
+	return nil
 }
