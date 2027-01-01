@@ -97,6 +97,8 @@ The GIF renderer ([agg](https://github.com/asciinema/agg)) is downloaded automat
 
 GIF rendering requires a supported monospace font, such as DejaVu Sans Mono. On Debian/Ubuntu, install it with `sudo apt install fonts-dejavu-core` if the renderer cannot find a font.
 
+Window titles use embedded sans-serif fonts with sizes and weights chosen to complement each frame style. They approximate native title bars without requiring OS-specific fonts.
+
 ### Flags
 
 - `--cols int` / `--rows int`: Terminal size for `--exec` sessions (default 100x28).
