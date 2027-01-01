@@ -3,10 +3,13 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -42,10 +45,14 @@ func RunSession(opts SessionOptions) error {
 	if opts.Recorder != nil {
 		sinks = append(sinks, opts.Recorder)
 	}
-	copyDone := make(chan struct{})
+	copyDone := make(chan error, 1)
 	go func() {
-		io.Copy(io.MultiWriter(sinks...), ptmx)
-		close(copyDone)
+		filter := &terminalQueryFilter{output: io.MultiWriter(sinks...), replies: ptyReplies{ptmx}}
+		_, err := io.Copy(filter, ptyOutput{ptmx})
+		if err == nil {
+			err = filter.Flush()
+		}
+		copyDone <- err
 	}()
 
 	exited := make(chan error, 1)
@@ -83,8 +90,32 @@ func RunSession(opts SessionOptions) error {
 		<-exited
 	}
 	select {
-	case <-copyDone:
+	case err := <-copyDone:
+		if err != nil {
+			return fmt.Errorf("copy session output: %w", err)
+		}
 	case <-time.After(time.Second):
+		return fmt.Errorf("timed out waiting for session output")
 	}
 	return nil
+}
+
+type ptyOutput struct{ io.Reader }
+
+func (p ptyOutput) Read(b []byte) (int, error) {
+	n, err := p.Reader.Read(b)
+	if errors.Is(err, syscall.EIO) {
+		return n, io.EOF
+	}
+	return n, err
+}
+
+type ptyReplies struct{ io.Writer }
+
+func (p ptyReplies) Write(b []byte) (int, error) {
+	n, err := p.Writer.Write(b)
+	if errors.Is(err, syscall.EIO) {
+		return len(b), nil
+	}
+	return n, err
 }

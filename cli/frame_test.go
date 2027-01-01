@@ -15,19 +15,25 @@ import (
 
 func TestTitleLayout(t *testing.T) {
 	tests := []struct {
-		style    FrameStyle
-		left     int
-		right    int
-		centered bool
+		style          FrameStyle
+		left           int
+		right          int
+		centered       bool
+		minTitleHeight int
 	}{
-		{FrameMacOS, 78, 12, true},
-		{FrameGnome, 12, 102, true},
-		{FrameWindows, 14, 128, false},
+		{FrameMacOS, 78, 12, true, 12},
+		{FrameGnome, 12, 102, true, 13},
+		{FrameWindows, 14, 128, false, 11},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.style), func(t *testing.T) {
 			win := image.Rect(20, 20, 420, 158)
 			theme := frameThemes[tt.style]
+			face, err := titleFace(tt.style, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer face.Close()
 			render := func(title string) *image.RGBA {
 				img := image.NewRGBA(image.Rect(0, 0, 440, 178))
 				for y := win.Min.Y; y < win.Min.Y+frameBarH; y++ {
@@ -35,9 +41,7 @@ func TestTitleLayout(t *testing.T) {
 						img.SetRGBA(x, y, theme.bar)
 					}
 				}
-				if err := drawTitlebar(img, tt.style, theme, win, title); err != nil {
-					t.Fatal(err)
-				}
+				drawTitlebar(img, tt.style, theme, win, title, face)
 				return img
 			}
 			empty := render("")
@@ -61,6 +65,9 @@ func TestTitleLayout(t *testing.T) {
 				if len(shades) < 3 || len(shades) > 15 {
 					t.Errorf("%s title has %d shades, want 3–15", name, len(shades))
 				}
+				if name == "short" && bounds.Dy() < tt.minTitleHeight {
+					t.Errorf("short title height = %d, want at least %d", bounds.Dy(), tt.minTitleHeight)
+				}
 				if name == "short" && tt.centered {
 					delta := bounds.Min.X + bounds.Max.X - win.Min.X - win.Max.X
 					if delta < -6 || delta > 6 {
@@ -72,12 +79,8 @@ func TestTitleLayout(t *testing.T) {
 			// A window narrower than the reserved control space must not draw a title.
 			narrow := image.Rect(20, 20, 100, 158)
 			without, with := image.NewRGBA(empty.Rect), image.NewRGBA(empty.Rect)
-			if err := drawTitlebar(without, tt.style, theme, narrow, ""); err != nil {
-				t.Fatal(err)
-			}
-			if err := drawTitlebar(with, tt.style, theme, narrow, "A long title"); err != nil {
-				t.Fatal(err)
-			}
+			drawTitlebar(without, tt.style, theme, narrow, "", face)
+			drawTitlebar(with, tt.style, theme, narrow, "A long title", face)
 			if string(with.Pix) != string(without.Pix) {
 				t.Error("title drawn without sufficient room for controls")
 			}
@@ -86,12 +89,8 @@ func TestTitleLayout(t *testing.T) {
 			if tt.centered {
 				narrow = image.Rect(20, 20, 170, 158)
 				without, with = image.NewRGBA(empty.Rect), image.NewRGBA(empty.Rect)
-				if err := drawTitlebar(without, tt.style, theme, narrow, ""); err != nil {
-					t.Fatal(err)
-				}
-				if err := drawTitlebar(with, tt.style, theme, narrow, "Terminal"); err != nil {
-					t.Fatal(err)
-				}
+				drawTitlebar(without, tt.style, theme, narrow, "", face)
+				drawTitlebar(with, tt.style, theme, narrow, "Terminal", face)
 				if string(with.Pix) == string(without.Pix) {
 					t.Error("title omitted despite available space")
 				}
@@ -101,7 +100,7 @@ func TestTitleLayout(t *testing.T) {
 }
 
 func TestFitTitle(t *testing.T) {
-	face, err := titleFace(FrameMacOS)
+	face, err := titleFace(FrameMacOS, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +115,88 @@ func TestFitTitle(t *testing.T) {
 	}
 	if got := fitTitle(face, title, 1); got != "" {
 		t.Errorf("title in one pixel = %q, want empty", got)
+	}
+}
+
+func TestApplyWindowFrameTitleSize(t *testing.T) {
+	render := func(size int) (image.Rectangle, int) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "frame.gif")
+		content := color.RGBA{10, 20, 30, 255}
+		src := image.NewPaletted(image.Rect(0, 0, 400, 10), color.Palette{content})
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gif.EncodeAll(f, &gif.GIF{Image: []*image.Paletted{src}, Delay: []int{1}}); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplyWindowFrameWithTitleSize(path, FrameMacOS, "Terminal", size); err != nil {
+			t.Fatal(err)
+		}
+		f, err = os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		out, err := gif.DecodeAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := out.Image[0]
+		barHeight := img.Rect.Dy() - 2*frameMargin - src.Rect.Dy()
+		var bounds image.Rectangle
+		for y := frameMargin; y < frameMargin+barHeight; y++ {
+			for x := frameMargin + 78; x < frameMargin+400-12; x++ {
+				c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+				if c != frameThemes[FrameMacOS].bar {
+					bounds = bounds.Union(image.Rect(x, y, x+1, y+1))
+				}
+			}
+		}
+		if got := color.RGBAModel.Convert(img.At(frameMargin+1, frameMargin+barHeight+1)); got != content {
+			t.Errorf("content color = %v, want %v", got, content)
+		}
+		if bounds.Empty() || bounds.Min.Y <= frameMargin || bounds.Max.Y >= frameMargin+barHeight {
+			t.Errorf("title bounds %v touch or exceed bar of height %d", bounds, barHeight)
+		}
+		return bounds, barHeight
+	}
+
+	small, smallBar := render(16)
+	large, largeBar := render(28)
+	if large.Dy() <= small.Dy() || largeBar != smallBar || largeBar != frameBarH {
+		t.Errorf("unexpected title or bar size: %v/%d vs %v/%d", small, smallBar, large, largeBar)
+	}
+
+	for _, size := range []int{-1, 29} {
+		if err := ApplyWindowFrameWithTitleSize("unused.gif", FrameNone, "", size); err == nil {
+			t.Errorf("size %d: expected an error", size)
+		}
+	}
+}
+
+func TestLargestTitleFitsBar(t *testing.T) {
+	for _, style := range []FrameStyle{FrameMacOS, FrameGnome, FrameWindows} {
+		t.Run(string(style), func(t *testing.T) {
+			face, err := titleFace(style, 28)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer face.Close()
+			full := image.NewRGBA(image.Rect(0, 0, 400, 100))
+			clipped := image.NewRGBA(full.Rect)
+			theme := frameThemes[style]
+			drawTitle(full, face, "ÅgjÉ", full.Rect, -1, theme.title, theme.bar)
+			drawTitle(clipped, face, "ÅgjÉ", image.Rect(0, 31, 400, 69), -1, theme.title, theme.bar)
+			if string(full.Pix) != string(clipped.Pix) {
+				t.Error("largest title is clipped by the title bar")
+			}
+		})
 	}
 }
 

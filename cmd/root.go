@@ -252,6 +252,8 @@ func init() {
 	viper.BindPFlag("frame", rootCmd.Flags().Lookup("frame"))
 	rootCmd.Flags().String("title", "", "window title used with --frame (default: the --exec command)")
 	viper.BindPFlag("title", rootCmd.Flags().Lookup("title"))
+	rootCmd.Flags().Int("title-font-size", 0, "window title font size in pixels, 1-28 (default: frame style's size)")
+	viper.BindPFlag("title-font-size", rootCmd.Flags().Lookup("title-font-size"))
 	rootCmd.Flags().Int("cols", 100, "terminal width for --exec sessions")
 	viper.BindPFlag("cols", rootCmd.Flags().Lookup("cols"))
 	rootCmd.Flags().Int("rows", 28, "terminal height for --exec sessions")
@@ -285,6 +287,10 @@ func initConfig() {
 // runSession runs the commands in a real program (--exec), optionally
 // recording the session to a .cast file and/or a GIF.
 func runSession(input string) error {
+	titleFontSize := viper.GetInt("title-font-size")
+	if err := cli.ValidateTitleFontSize(titleFontSize); err != nil {
+		return fmt.Errorf("--title-font-size: %w", err)
+	}
 	cols, rows := viper.GetInt("cols"), viper.GetInt("rows")
 	opts := cli.SessionOptions{
 		Command:   viper.GetString("exec"),
@@ -344,7 +350,7 @@ func runSession(input string) error {
 		if err := cli.ConvertCastToGIF(castPath, gifPath, os.Stderr); err != nil {
 			return err
 		}
-		return cli.ApplyWindowFrame(gifPath, frame, title)
+		return cli.ApplyWindowFrameWithTitleSize(gifPath, frame, title, titleFontSize)
 	}
 	return nil
 }

@@ -54,11 +54,33 @@ var frameThemes = map[FrameStyle]frameTheme{
 // ApplyWindowFrame rewrites the GIF at path so that its frames are shown
 // inside a window of the given style. The area around the window is transparent.
 func ApplyWindowFrame(path string, style FrameStyle, title string) error {
+	return ApplyWindowFrameWithTitleSize(path, style, title, 0)
+}
+
+// ValidateTitleFontSize accepts 0 for the style default or a size from 1 to 28 pixels.
+func ValidateTitleFontSize(size int) error {
+	if size < 0 || size > 28 {
+		return fmt.Errorf("title font size must be between 1 and 28 pixels, or 0 for the default")
+	}
+	return nil
+}
+
+// ApplyWindowFrameWithTitleSize applies a window frame with the given title font
+// size in pixels. A size of 0 uses the style's default.
+func ApplyWindowFrameWithTitleSize(path string, style FrameStyle, title string, size int) error {
+	if err := ValidateTitleFontSize(size); err != nil {
+		return err
+	}
 	if style == FrameNone {
 		return nil
 	}
 	theme := frameThemes[style]
 
+	face, err := titleFace(style, size)
+	if err != nil {
+		return fmt.Errorf("create window title font: %w", err)
+	}
+	defer face.Close()
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -87,9 +109,7 @@ func ApplyWindowFrame(path string, style FrameStyle, title string) error {
 			}
 		}
 	}
-	if err := drawTitlebar(chrome, style, theme, winRect, title); err != nil {
-		return fmt.Errorf("draw window title: %w", err)
-	}
+	drawTitlebar(chrome, style, theme, winRect, title, face)
 
 	// Shared palette: index 0 is transparent, then chrome, then content colors
 	pal := color.Palette{color.RGBA{}}
@@ -286,20 +306,23 @@ func abs(a int) int {
 	return a
 }
 
-func titleFace(style FrameStyle) (font.Face, error) {
-	data, size := goregular.TTF, 12.0
+func titleFace(style FrameStyle, size int) (font.Face, error) {
+	data, defaultSize := goregular.TTF, 16
 	switch style {
 	case FrameMacOS:
-		data, size = gomedium.TTF, 13
+		data, defaultSize = gomedium.TTF, 17
 	case FrameGnome:
-		data, size = gomedium.TTF, 14
+		data, defaultSize = gomedium.TTF, 18
+	}
+	if size == 0 {
+		size = defaultSize
 	}
 	parsed, err := opentype.Parse(data)
 	if err != nil {
 		return nil, err
 	}
 	return opentype.NewFace(parsed, &opentype.FaceOptions{
-		Size: size, DPI: 72, Hinting: font.HintingFull,
+		Size: float64(size), DPI: 72, Hinting: font.HintingFull,
 	})
 }
 
@@ -367,13 +390,7 @@ func drawTitle(img *image.RGBA, face font.Face, title string, area image.Rectang
 	}
 }
 
-func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image.Rectangle, title string) error {
-	face, err := titleFace(style)
-	if err != nil {
-		return err
-	}
-	defer face.Close()
-
+func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image.Rectangle, title string, face font.Face) {
 	cy := win.Min.Y + frameBarH/2
 	white := color.RGBA{0xf5, 0xf5, 0xf5, 255}
 
@@ -427,5 +444,4 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 			}
 		}
 	}
-	return nil
 }

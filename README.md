@@ -98,6 +98,7 @@ The GIF renderer ([agg](https://github.com/asciinema/agg)) is downloaded automat
 GIF rendering requires a supported monospace font, such as DejaVu Sans Mono. On Debian/Ubuntu, install it with `sudo apt install fonts-dejavu-core` if the renderer cannot find a font.
 
 Window titles use embedded sans-serif fonts with sizes and weights chosen to complement each frame style. They approximate native title bars without requiring OS-specific fonts.
+Use `--title-font-size 24` to set the title size in pixels.
 
 ### Flags
 
@@ -107,6 +108,7 @@ Window titles use embedded sans-serif fonts with sizes and weights chosen to com
 - `--gif string`: Render the `--exec` session to a GIF file.
 - `--record string`: Record the `--exec` session to an asciicast (.cast) file.
 - `--title string`: Window title used with `--frame` (default: the `--exec` command).
+- `--title-font-size int`: Window title font size in pixels, 1–28 (default: frame-specific size; 0 selects the default).
 - `-c, --char-delay int`: Delay between each character in milliseconds (default 75).
 - `--config string`: Configuration file path (default is $HOME/.autotyper.yaml).
 - `-h, --help`: Display help information.
