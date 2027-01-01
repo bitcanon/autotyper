@@ -9,7 +9,9 @@ import (
 	"os"
 
 	"golang.org/x/image/font"
-	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/font/gofont/gomedium"
+	"golang.org/x/image/font/gofont/goregular"
+	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -85,7 +87,9 @@ func ApplyWindowFrame(path string, style FrameStyle, title string) error {
 			}
 		}
 	}
-	drawTitlebar(chrome, style, theme, winRect, title)
+	if err := drawTitlebar(chrome, style, theme, winRect, title); err != nil {
+		return fmt.Errorf("draw window title: %w", err)
+	}
 
 	// Shared palette: index 0 is transparent, then chrome, then content colors
 	pal := color.Palette{color.RGBA{}}
@@ -282,16 +286,95 @@ func abs(a int) int {
 	return a
 }
 
-func drawText(img *image.RGBA, text string, x, baselineY int, c color.RGBA) {
-	d := font.Drawer{Dst: img, Src: image.NewUniform(c), Face: basicfont.Face7x13,
-		Dot: fixed.P(x, baselineY)}
-	d.DrawString(text)
+func titleFace(style FrameStyle) (font.Face, error) {
+	data, size := goregular.TTF, 12.0
+	switch style {
+	case FrameMacOS:
+		data, size = gomedium.TTF, 13
+	case FrameGnome:
+		data, size = gomedium.TTF, 14
+	}
+	parsed, err := opentype.Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	return opentype.NewFace(parsed, &opentype.FaceOptions{
+		Size: size, DPI: 72, Hinting: font.HintingFull,
+	})
 }
 
-func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image.Rectangle, title string) {
+// fitTitle truncates at rune boundaries, keeping space for an ellipsis.
+func fitTitle(face font.Face, title string, width int) string {
+	fits := func(s string) bool {
+		bounds, advance := font.BoundString(face, s)
+		return max(bounds.Max.X.Ceil(), advance.Ceil()) <= width
+	}
+	if fits(title) {
+		return title
+	}
+	const ellipsis = "…"
+	if !fits(ellipsis) {
+		return ""
+	}
+	runes := []rune(title)
+	low, high := 0, len(runes)
+	for low < high {
+		mid := (low + high + 1) / 2
+		if fits(string(runes[:mid]) + ellipsis) {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	return string(runes[:low]) + ellipsis
+}
+
+func drawTitle(img *image.RGBA, face font.Face, title string, area image.Rectangle, centerX int, c, background color.RGBA) {
+	if area.Empty() {
+		return
+	}
+	title = fitTitle(face, title, area.Dx())
+	if title == "" {
+		return
+	}
+	width := font.MeasureString(face, title)
+	x := fixed.I(area.Min.X)
+	if centerX >= 0 {
+		x = fixed.I(centerX) - width/2
+		x = max(fixed.I(area.Min.X), min(x, fixed.I(area.Max.X)-width))
+	}
+	metrics := face.Metrics()
+	y := fixed.I((area.Min.Y+area.Max.Y)/2) + (metrics.Ascent-metrics.Descent)/2
+	mask := image.NewAlpha(area)
+	d := font.Drawer{Dst: mask, Src: image.White, Face: face, Dot: fixed.Point26_6{X: x, Y: y}}
+	d.DrawString(title)
+
+	// Limit text shades so antialiasing leaves room for the GIF's content palette.
+	for py := area.Min.Y; py < area.Max.Y; py++ {
+		for px := area.Min.X; px < area.Max.X; px++ {
+			alpha := int(mask.AlphaAt(px, py).A)
+			level := (alpha*15 + 127) / 255
+			if level == 0 {
+				continue
+			}
+			blend := func(fg, bg uint8) uint8 {
+				return uint8((int(fg)*level + int(bg)*(15-level) + 7) / 15)
+			}
+			img.SetRGBA(px, py, color.RGBA{
+				blend(c.R, background.R), blend(c.G, background.G), blend(c.B, background.B), 255,
+			})
+		}
+	}
+}
+
+func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image.Rectangle, title string) error {
+	face, err := titleFace(style)
+	if err != nil {
+		return err
+	}
+	defer face.Close()
+
 	cy := win.Min.Y + frameBarH/2
-	textW := len(title) * 7
-	textY := cy + 5
 	white := color.RGBA{0xf5, 0xf5, 0xf5, 255}
 
 	switch style {
@@ -299,9 +382,11 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 		for i, c := range []color.RGBA{{0xff, 0x5f, 0x57, 255}, {0xfe, 0xbc, 0x2e, 255}, {0x28, 0xc8, 0x40, 255}} {
 			fillCircle(img, win.Min.X+20+i*22, cy, 6, c)
 		}
-		drawText(img, title, win.Min.X+(win.Dx()-textW)/2, textY, theme.title)
+		area := image.Rectangle{Min: image.Pt(win.Min.X+78, win.Min.Y), Max: image.Pt(win.Max.X-12, win.Min.Y+frameBarH)}
+		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar)
 	case FrameGnome:
-		drawText(img, title, win.Min.X+(win.Dx()-textW)/2, textY, theme.title)
+		area := image.Rectangle{Min: image.Pt(win.Min.X+12, win.Min.Y), Max: image.Pt(win.Max.X-102, win.Min.Y+frameBarH)}
+		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar)
 		btn := color.RGBA{0x4a, 0x4a, 0x50, 255}
 		for i := 0; i < 3; i++ {
 			x := win.Max.X - 24 - (2-i)*30
@@ -322,7 +407,8 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 			}
 		}
 	case FrameWindows:
-		drawText(img, title, win.Min.X+14, textY, theme.title)
+		area := image.Rectangle{Min: image.Pt(win.Min.X+14, win.Min.Y), Max: image.Pt(win.Max.X-128, win.Min.Y+frameBarH)}
+		drawTitle(img, face, title, area, -1, theme.title, theme.bar)
 		for i := 0; i < 3; i++ {
 			x := win.Max.X - 23 - (2-i)*46
 			switch i {
@@ -341,4 +427,5 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 			}
 		}
 	}
+	return nil
 }
