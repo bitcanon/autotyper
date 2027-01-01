@@ -21,7 +21,7 @@ func TestTitleLayout(t *testing.T) {
 		centered       bool
 		minTitleHeight int
 	}{
-		{FrameMacOS, 78, 12, true, 12},
+		{FrameMacOS, 104, 12, true, 12},
 		{FrameGnome, 12, 102, true, 13},
 		{FrameWindows, 14, 128, false, 11},
 	}
@@ -151,7 +151,7 @@ func TestApplyWindowFrameTitleSize(t *testing.T) {
 		barHeight := img.Rect.Dy() - 2*frameMargin - src.Rect.Dy()
 		var bounds image.Rectangle
 		for y := frameMargin; y < frameMargin+barHeight; y++ {
-			for x := frameMargin + 78; x < frameMargin+400-12; x++ {
+			for x := frameMargin + 104; x < frameMargin+400-12; x++ {
 				c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
 				if c != frameThemes[FrameMacOS].bar {
 					bounds = bounds.Union(image.Rect(x, y, x+1, y+1))
@@ -191,12 +191,62 @@ func TestLargestTitleFitsBar(t *testing.T) {
 			full := image.NewRGBA(image.Rect(0, 0, 400, 100))
 			clipped := image.NewRGBA(full.Rect)
 			theme := frameThemes[style]
-			drawTitle(full, face, "ÅgjÉ", full.Rect, -1, theme.title, theme.bar)
-			drawTitle(clipped, face, "ÅgjÉ", image.Rect(0, 31, 400, 69), -1, theme.title, theme.bar)
+			drawTitle(full, face, "ÅgjÉ", full.Rect, -1, theme.title, theme.bar, style == FrameMacOS)
+			drawTitle(clipped, face, "ÅgjÉ", image.Rect(0, 31, 400, 69), -1, theme.title, theme.bar, style == FrameMacOS)
 			if string(full.Pix) != string(clipped.Pix) {
 				t.Error("largest title is clipped by the title bar")
 			}
 		})
+	}
+}
+
+func TestMacOSTitleEdgeContrast(t *testing.T) {
+	face, err := titleFace(FrameMacOS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	theme := frameThemes[FrameMacOS]
+	area := image.Rect(0, 0, 240, frameBarH)
+	normal, sharp := image.NewRGBA(area), image.NewRGBA(area)
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			normal.SetRGBA(x, y, theme.bar)
+			sharp.SetRGBA(x, y, theme.bar)
+		}
+	}
+	drawTitle(normal, face, "Terminal", area, -1, theme.title, theme.bar, false)
+	drawTitle(sharp, face, "Terminal", area, -1, theme.title, theme.bar, true)
+	var darker, brighter, intermediate, crispEdge bool
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			a, b := normal.RGBAAt(x, y), sharp.RGBAAt(x, y)
+			darker = darker || b.R < a.R
+			brighter = brighter || b.R > a.R
+			intermediate = intermediate || (b.R > theme.bar.R && b.R < theme.title.R)
+			crispEdge = crispEdge || (a.R >= theme.bar.R+20 && b.R == theme.bar.R)
+		}
+	}
+	if !darker || !brighter || !intermediate || !crispEdge {
+		t.Errorf("title edges lack contrast or antialiasing: darker=%v brighter=%v intermediate=%v crisp=%v", darker, brighter, intermediate, crispEdge)
+	}
+}
+
+func TestMacOSButtonsStayInsideNarrowWindow(t *testing.T) {
+	face, err := titleFace(FrameMacOS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	win := image.Rect(20, 20, 100, 58)
+	img := image.NewRGBA(image.Rect(0, 0, 140, 80))
+	drawTitlebar(img, FrameMacOS, frameThemes[FrameMacOS], win, "", face)
+	for y := img.Rect.Min.Y; y < img.Rect.Max.Y; y++ {
+		for x := img.Rect.Min.X; x < img.Rect.Max.X; x++ {
+			if !image.Pt(x, y).In(win) && img.RGBAAt(x, y).A != 0 {
+				t.Fatalf("button drawn outside narrow window at (%d, %d)", x, y)
+			}
+		}
 	}
 }
 
@@ -238,7 +288,7 @@ func TestApplyWindowFrameTitlePalette(t *testing.T) {
 	shades := map[color.RGBA]bool{}
 	theme := frameThemes[FrameMacOS]
 	for y := frameMargin; y < frameMargin+frameBarH; y++ {
-		for x := frameMargin + 78; x < frameMargin+300-78; x++ {
+		for x := frameMargin + 104; x < frameMargin+300-78; x++ {
 			c := color.RGBAModel.Convert(im.At(x, y)).(color.RGBA)
 			if c != theme.bar {
 				shades[c] = true
@@ -247,5 +297,41 @@ func TestApplyWindowFrameTitlePalette(t *testing.T) {
 	}
 	if len(shades) < 3 || len(shades) > 15 {
 		t.Errorf("encoded title has %d shades, want 3–15", len(shades))
+	}
+
+	for i, want := range []color.RGBA{{255, 92, 96, 255}, {250, 200, 0, 255}, {53, 199, 89, 255}} {
+		cx, cy := frameMargin+20+i*30, frameMargin+frameBarH/2
+		buttonShades := map[color.RGBA]bool{}
+		var bounds image.Rectangle
+		for dy := -9; dy <= 9; dy++ {
+			for dx := -9; dx <= 9; dx++ {
+				c := color.RGBAModel.Convert(im.At(cx+dx, cy+dy)).(color.RGBA)
+				buttonShades[c] = true
+				if c != theme.bar {
+					bounds = bounds.Union(image.Rect(cx+dx, cy+dy, cx+dx+1, cy+dy+1))
+				}
+				if c != color.RGBAModel.Convert(im.At(cx-dx, cy+dy)).(color.RGBA) ||
+					c != color.RGBAModel.Convert(im.At(cx+dy, cy+dx)).(color.RGBA) {
+					t.Fatalf("button %d is not symmetric at (%d, %d)", i, dx, dy)
+				}
+			}
+		}
+		if got := color.RGBAModel.Convert(im.At(cx, cy)); got != want {
+			t.Errorf("button %d center = %v, want %v", i, got, want)
+		}
+		if len(buttonShades) < 4 || len(buttonShades) > 9 {
+			t.Errorf("button %d has %d shades, want 4–9", i, len(buttonShades))
+		}
+		if bounds.Dx() != 19 || bounds.Dy() != 19 {
+			t.Errorf("button %d bounds = %v, want 19x19", i, bounds)
+		}
+		edge := color.RGBAModel.Convert(im.At(cx+8, cy)).(color.RGBA)
+		if edge != want {
+			t.Errorf("button %d has an unwanted inner border: %v", i, edge)
+		}
+		outer := color.RGBAModel.Convert(im.At(cx+9, cy)).(color.RGBA)
+		if outer == want || outer == theme.bar {
+			t.Errorf("button %d edge is not antialiased: %v", i, outer)
+		}
 	}
 }

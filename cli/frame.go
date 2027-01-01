@@ -287,6 +287,35 @@ func fillCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
 	}
 }
 
+func fillSmoothCircle(img *image.RGBA, cx, cy, r int, c, background color.RGBA) {
+	const samples = 8
+	const levels = 4
+	for y := cy - r; y <= cy+r; y++ {
+		for x := cx - r; x <= cx+r; x++ {
+			covered := 0
+			for sy := 0; sy < samples; sy++ {
+				for sx := 0; sx < samples; sx++ {
+					dx := (x-cx)*2*samples + 2*sx + 1 - samples
+					dy := (y-cy)*2*samples + 2*sy + 1 - samples
+					if dx*dx+dy*dy <= 4*samples*samples*r*r {
+						covered++
+					}
+				}
+			}
+			level := (covered*levels + samples*samples/2) / (samples * samples)
+			if level == 0 {
+				continue
+			}
+			blend := func(fg, bg uint8) uint8 {
+				return uint8((int(fg)*level + int(bg)*(levels-level) + levels/2) / levels)
+			}
+			img.SetRGBA(x, y, color.RGBA{
+				blend(c.R, background.R), blend(c.G, background.G), blend(c.B, background.B), 255,
+			})
+		}
+	}
+}
+
 func drawLine(img *image.RGBA, x0, y0, x1, y1 int, c color.RGBA) {
 	dx, dy := x1-x0, y1-y0
 	steps := max(abs(dx), abs(dy))
@@ -352,7 +381,7 @@ func fitTitle(face font.Face, title string, width int) string {
 	return string(runes[:low]) + ellipsis
 }
 
-func drawTitle(img *image.RGBA, face font.Face, title string, area image.Rectangle, centerX int, c, background color.RGBA) {
+func drawTitle(img *image.RGBA, face font.Face, title string, area image.Rectangle, centerX int, c, background color.RGBA, sharpen bool) {
 	if area.Empty() {
 		return
 	}
@@ -376,6 +405,10 @@ func drawTitle(img *image.RGBA, face font.Face, title string, area image.Rectang
 	for py := area.Min.Y; py < area.Max.Y; py++ {
 		for px := area.Min.X; px < area.Max.X; px++ {
 			alpha := int(mask.AlphaAt(px, py).A)
+			if sharpen {
+				// Increase edge contrast without removing antialiasing.
+				alpha = min(255, max(0, (alpha-64)*255/127))
+			}
 			level := (alpha*15 + 127) / 255
 			if level == 0 {
 				continue
@@ -396,14 +429,28 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 
 	switch style {
 	case FrameMacOS:
-		for i, c := range []color.RGBA{{0xff, 0x5f, 0x57, 255}, {0xfe, 0xbc, 0x2e, 255}, {0x28, 0xc8, 0x40, 255}} {
-			fillCircle(img, win.Min.X+20+i*22, cy, 6, c)
+		const (
+			inset   = 20
+			spacing = 30
+			radius  = 9
+		)
+		buttons := []color.RGBA{
+			{255, 92, 96, 255},
+			{250, 200, 0, 255},
+			{53, 199, 89, 255},
 		}
-		area := image.Rectangle{Min: image.Pt(win.Min.X+78, win.Min.Y), Max: image.Pt(win.Max.X-12, win.Min.Y+frameBarH)}
-		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar)
+		for i, button := range buttons {
+			x := win.Min.X + inset + i*spacing
+			if x-radius < win.Min.X || x+radius >= win.Max.X {
+				continue
+			}
+			fillSmoothCircle(img, x, cy, radius, button, theme.bar)
+		}
+		area := image.Rectangle{Min: image.Pt(win.Min.X+inset+2*spacing+radius+15, win.Min.Y), Max: image.Pt(win.Max.X-12, win.Min.Y+frameBarH)}
+		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar, true)
 	case FrameGnome:
 		area := image.Rectangle{Min: image.Pt(win.Min.X+12, win.Min.Y), Max: image.Pt(win.Max.X-102, win.Min.Y+frameBarH)}
-		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar)
+		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar, false)
 		btn := color.RGBA{0x4a, 0x4a, 0x50, 255}
 		for i := 0; i < 3; i++ {
 			x := win.Max.X - 24 - (2-i)*30
@@ -425,7 +472,7 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 		}
 	case FrameWindows:
 		area := image.Rectangle{Min: image.Pt(win.Min.X+14, win.Min.Y), Max: image.Pt(win.Max.X-128, win.Min.Y+frameBarH)}
-		drawTitle(img, face, title, area, -1, theme.title, theme.bar)
+		drawTitle(img, face, title, area, -1, theme.title, theme.bar, false)
 		for i := 0; i < 3; i++ {
 			x := win.Max.X - 23 - (2-i)*46
 			switch i {
