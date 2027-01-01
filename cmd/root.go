@@ -23,6 +23,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ import (
 )
 
 var cfgFile string
+
+var version = "1.0.0"
+var buildNumber = "0"
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
@@ -52,7 +56,7 @@ test command line applications or to create demos of command line applications.`
   autotyper -i commands.txt --exec natt --gif demo.gif --frame macos
   autotyper ping one.one.one.one
   cat commands.txt | autotyper`,
-	Version:      "1.0.0",
+	Version:      fmt.Sprintf("%s (build %s)", version, buildNumber),
 	SilenceUsage: true,
 	// Uncomment the following line if your bare application
 	// has an action associated with it:
@@ -313,20 +317,26 @@ func runSession(input string) error {
 	}
 
 	castPath, gifPath := viper.GetString("record"), viper.GetString("gif")
+	var gifFile *os.File
+	var gifRecorder *gifRecording
 	if gifPath != "" {
 		// Resolve the renderer up front so a download failure doesn't waste a recording
 		if _, err := cli.EnsureAgg(os.Stderr); err != nil {
 			return err
 		}
-	}
-	if castPath == "" && gifPath != "" {
-		f, err := os.CreateTemp("", "autotyper-*.cast")
+		gifFile, err = os.CreateTemp("", "autotyper-*.cast")
 		if err != nil {
 			return err
 		}
-		f.Close()
-		castPath = f.Name()
-		defer os.Remove(castPath)
+		defer os.Remove(gifFile.Name())
+		defer gifFile.Close()
+		rec, err := cli.NewCastRecorder(gifFile, cols, rows)
+		if err != nil {
+			return err
+		}
+		gifRecorder = &gifRecording{out: rec}
+		opts.Recorder = gifRecorder
+		opts.BeforeShutdown = gifRecorder.freeze
 	}
 
 	if castPath != "" {
@@ -339,7 +349,11 @@ func runSession(input string) error {
 		if err != nil {
 			return err
 		}
-		opts.Recorder = rec
+		if opts.Recorder != nil {
+			opts.Recorder = io.MultiWriter(rec, opts.Recorder)
+		} else {
+			opts.Recorder = rec
+		}
 	}
 
 	if err := cli.RunSession(opts); err != nil {
@@ -347,10 +361,44 @@ func runSession(input string) error {
 	}
 
 	if gifPath != "" {
-		if err := cli.ConvertCastToGIF(castPath, gifPath, os.Stderr); err != nil {
+		if err := gifFile.Close(); err != nil {
+			return fmt.Errorf("close GIF recording: %w", err)
+		}
+		if gifRecorder.frozen {
+			err = cli.ConvertCastToGIFWithHold(gifFile.Name(), gifPath, os.Stderr, gifRecorder.hold)
+		} else {
+			err = cli.ConvertCastToGIF(gifFile.Name(), gifPath, os.Stderr)
+		}
+		if err != nil {
 			return err
 		}
 		return cli.ApplyWindowFrameWithTitleSize(gifPath, frame, title, titleFontSize)
 	}
 	return nil
+}
+
+type gifRecording struct {
+	out        io.Writer
+	lastOutput time.Time
+	hold       time.Duration
+	frozen     bool
+}
+
+func (r *gifRecording) Write(p []byte) (int, error) {
+	if r.frozen {
+		return len(p), nil
+	}
+	n, err := r.out.Write(p)
+	if n > 0 {
+		r.lastOutput = time.Now()
+	}
+	return n, err
+}
+
+func (r *gifRecording) freeze() {
+	if r.lastOutput.IsZero() {
+		return
+	}
+	r.hold = time.Since(r.lastOutput)
+	r.frozen = true
 }

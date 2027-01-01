@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bitcanon/autotyper/cli"
 )
@@ -53,6 +55,45 @@ func TestConvertCastToGIFRendererErrors(t *testing.T) {
 				t.Errorf("font hint present = %v, want %v; error: %v", got, tt.wantHint, err)
 			}
 		})
+	}
+}
+
+func TestConvertCastToGIFWithHold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake renderer uses a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARG_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "agg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	argsFile := filepath.Join(dir, "args")
+	t.Setenv("ARG_FILE", argsFile)
+	for _, tt := range []struct {
+		hold time.Duration
+		want string
+	}{
+		{0, "0.050"},
+		{10 * time.Millisecond, "0.050"},
+		{250 * time.Millisecond, "0.250"},
+		{8 * time.Second, "5.000"},
+	} {
+		var status bytes.Buffer
+		if err := cli.ConvertCastToGIFWithHold("demo.cast", "demo.gif", &status, tt.hold); err != nil {
+			t.Fatal(err)
+		}
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "--last-frame-duration\n" + tt.want + "\ndemo.cast\ndemo.gif\n"
+		if string(args) != want {
+			t.Errorf("hold %v: args = %q, want %q", tt.hold, args, want)
+		}
+	}
+	if err := cli.ConvertCastToGIFWithHold("demo.cast", "demo.gif", io.Discard, -time.Second); err == nil {
+		t.Error("negative hold should fail")
 	}
 }
 

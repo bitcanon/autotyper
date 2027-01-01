@@ -16,6 +16,12 @@ AutoTyper is a command-line tool designed to simulate user input in a terminal. 
 
 You can install AutoTyper by downloading the appropriate archive (zip or tgz) from the [Releases page](https://github.com/bitcanon/autotyper/releases) and placing the executable binary anywhere in your PATH.
 
+### Creating a release
+
+Set `version` to the desired version and current build number (for example, `1.0.1 0`) and commit it. The version must not already have a local tag. With a clean worktree, Go, Git, tar, zip, and an authenticated GitHub CLI installed, run `script/release`. It runs the tests, increments and commits the build number, builds archives under `dist/`, tags and pushes the release, then publishes it on GitHub. Release binaries report the version and build number with `--version`.
+
+`BINARY_NAME`, `OUTPUT_DIR`, and `GITHUB_REPOSITORY` can override the executable name, archive directory, and GitHub repository. An output directory inside the worktree must be Git-ignored. Existing archives are not overwritten. If a release fails after the version commit, inspect the commit, tag, and remote release before retrying.
+
 ## Usage
 
 To use AutoTyper, you can run it with the following command:
@@ -94,6 +100,7 @@ autotyper -i commands.txt --exec natt --gif demo.gif --frame macos
 ```
 
 The GIF renderer ([agg](https://github.com/asciinema/agg)) is downloaded automatically on first use (checksum-verified, cached in your user cache directory), unless `agg` is already in your PATH. `--record demo.cast` also keeps the raw asciicast recording.
+The GIF ends after the final `--post-delay`, before autotyper sends Ctrl-D to stop the session. A saved `.cast` still includes shutdown output. Increase `--post-delay` if the final command needs more time to finish.
 
 GIF rendering requires a supported monospace font, such as DejaVu Sans Mono. On Debian/Ubuntu, install it with `sudo apt install fonts-dejavu-core` if the renderer cannot find a font.
 

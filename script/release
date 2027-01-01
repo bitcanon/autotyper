@@ -1,62 +1,168 @@
-#!/bin/bash
-PROJDIR=$(cd `dirname $0`/.. && pwd)
+#!/usr/bin/env bash
+set -euo pipefail
 
-VERSION="${1}"
-TAG="v${VERSION}"
-USER="bitcanon"
-REPO="autotyper"
-BINARY="${REPO}"
+PROJDIR="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$PROJDIR"
+source "${PROJDIR}/script/version.sh"
 
-if [[ -z "${VERSION}" ]]; then
-    echo "Usage: ${0} <version>"
+if (( $# != 0 )); then
+  echo "usage: $0 (set the release version in the version file)" >&2
+  exit 1
+fi
+
+lock_version
+STAGING_DIR=""
+cleanup() {
+  local result=$?
+  if [[ -n "$STAGING_DIR" ]]; then
+    if ! rm -f -- "$STAGING_DIR/$BINARY_NAME" "$STAGING_DIR/${BINARY_NAME}.exe"; then
+      echo "could not remove staged release binary" >&2
+      result=1
+    fi
+    if ! rmdir -- "$STAGING_DIR"; then
+      echo "could not remove release staging directory: $STAGING_DIR" >&2
+      result=1
+    fi
+  fi
+  if ! unlock_version; then
+    result=1
+  fi
+  return "$result"
+}
+trap cleanup EXIT
+load_version
+
+require_clean() {
+  local status
+  status="$(git status --porcelain --untracked-files=normal)"
+  if [[ -n "$status" ]]; then
+    echo "$1" >&2
     exit 1
+  fi
+}
+require_clean "release requires a clean Git worktree; commit or remove pending changes first"
+
+TAG="v${VERSION}"
+if git show-ref --verify --quiet "refs/tags/${TAG}"; then
+  echo "release tag ${TAG} already exists" >&2
+  exit 1
+else
+  result=$?
+  if (( result != 1 )); then
+    echo "failed to check release tag ${TAG}" >&2
+    exit "$result"
+  fi
 fi
 
-if [[ -z "${GITHUB_TOKEN}" ]]; then
-    echo "You forgot to set your GITHUB_TOKEN"
-    exit 2
+for command in go gh tar zip; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "required command not found: $command" >&2
+    exit 1
+  fi
+done
+MODULE_PATH="$(go list -m)"
+BINARY_NAME="${BINARY_NAME:-${MODULE_PATH##*/}}"
+if [[ ! "$BINARY_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+  echo "invalid executable name: ${BINARY_NAME}" >&2
+  exit 1
+fi
+OUTPUT_DIR="${OUTPUT_DIR:-${PROJDIR}/dist}"
+GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+in_worktree=false
+if [[ "$OUTPUT_DIR" == "$PROJDIR" || "$OUTPUT_DIR" == "$PROJDIR/"* ]]; then
+  in_worktree=true
+  if ! git check-ignore -q -- "$OUTPUT_DIR/.release.probe/$BINARY_NAME"; then
+    echo "release output directory must be Git-ignored: $OUTPUT_DIR" >&2
+    exit 1
+  fi
 fi
 
-cd ${PROJDIR}
+require_new_archive() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    echo "release archive already exists: $1" >&2
+    exit 1
+  fi
+}
 
-# Run the tests
-go test
-if [ $? -ne 0 ]; then
-    echo "Tests failed. Aborting."
-    exit 3
-fi
-
-FILELIST=""
-
-for ARCH in "amd64" "386" "arm64"; do
-    for OS in "darwin" "linux" "windows" "freebsd"; do
-
-        if [[ "${OS}" == "darwin" && "${ARCH}" == "386" ]]; then
-            continue
-        fi
-
-        BINFILE="${BINARY}"
-
-        if [[ "${OS}" == "windows" ]]; then
-            BINFILE="${BINFILE}.exe"
-        fi
-
-        rm -f ${BINFILE}
-
-        GOOS=${OS} GOARCH=${ARCH} go build github.com/${USER}/${REPO}
-
-        if [[ "${OS}" == "windows" ]]; then
-            ARCHIVE="${BINARY}-${OS}-${ARCH}-${VERSION}.zip"
-            zip ${ARCHIVE} ${BINFILE}
-            rm ${BINFILE}
-        else
-            ARCHIVE="${BINARY}-${OS}-${ARCH}-${VERSION}.tgz"
-            tar --create --gzip --file=${ARCHIVE} ${BINFILE}
-        fi
-
-        FILELIST="${FILELIST} ${PROJDIR}/${ARCHIVE}"
-    done
+for ARCH in amd64 386 arm64; do
+  for OS in darwin linux windows freebsd; do
+    if [[ "$OS" == "darwin" && "$ARCH" == "386" ]]; then
+      continue
+    fi
+    extension=tgz
+    if [[ "$OS" == "windows" ]]; then
+      extension=zip
+    fi
+    ARCHIVE="${OUTPUT_DIR}/${BINARY_NAME}-${OS}-${ARCH}-${VERSION}.${extension}"
+    if $in_worktree && ! git check-ignore -q -- "$ARCHIVE"; then
+      echo "release archive must be Git-ignored: $ARCHIVE" >&2
+      exit 1
+    fi
+    require_new_archive "$ARCHIVE"
+  done
 done
 
-gh release create ${TAG} ${FILELIST}
-rm ${FILELIST}
+echo "Release version: ${VERSION} (tag: ${TAG})"
+echo "Executable: ${BINARY_NAME}"
+echo "Running tests..."
+go test ./...
+
+require_clean "worktree changed during tests; release aborted"
+increment_build
+echo "Committing ${VERSION} (build ${BUILD_NUMBER})..."
+git add -- version
+git commit -m "Release ${TAG} (build ${BUILD_NUMBER})"
+COMMITTED_VERSION="$(git show HEAD:version)"
+WORKTREE_VERSION="$(< version)"
+if [[ "$COMMITTED_VERSION" != "$VERSION $BUILD_NUMBER" || "$WORKTREE_VERSION" != "$VERSION $BUILD_NUMBER" ]]; then
+  echo "release commit or version file does not match the selected build; no tag was created" >&2
+  exit 1
+fi
+require_clean "worktree changed during the release commit; no tag was created"
+
+STAGING_DIR="$(mktemp -d "${OUTPUT_DIR}/.release.XXXXXXXX")"
+GO_LDFLAGS="-s -w -X ${MODULE_PATH}/cmd.version=${VERSION} -X ${MODULE_PATH}/cmd.buildNumber=${BUILD_NUMBER}"
+FILES=()
+
+for ARCH in amd64 386 arm64; do
+  for OS in darwin linux windows freebsd; do
+    if [[ "$OS" == "darwin" && "$ARCH" == "386" ]]; then
+      continue
+    fi
+    BIN_NAME="$BINARY_NAME"
+    if [[ "$OS" == "windows" ]]; then
+      BIN_NAME="${BIN_NAME}.exe"
+    fi
+    BIN_PATH="${STAGING_DIR}/${BIN_NAME}"
+
+    echo "Building ${OS}/${ARCH}..."
+    GOOS="$OS" GOARCH="$ARCH" CGO_ENABLED=0 \
+      go build -trimpath -ldflags "$GO_LDFLAGS" -o "$BIN_PATH" .
+
+    if [[ "$OS" == "windows" ]]; then
+      ARCHIVE="${OUTPUT_DIR}/${BINARY_NAME}-${OS}-${ARCH}-${VERSION}.zip"
+      require_new_archive "$ARCHIVE"
+      zip -q -j "$ARCHIVE" "$BIN_PATH"
+    else
+      ARCHIVE="${OUTPUT_DIR}/${BINARY_NAME}-${OS}-${ARCH}-${VERSION}.tgz"
+      require_new_archive "$ARCHIVE"
+      tar -czf "$ARCHIVE" -C "$STAGING_DIR" "$BIN_NAME"
+    fi
+    FILES+=("$ARCHIVE")
+    rm -f -- "$BIN_PATH"
+  done
+done
+
+rmdir -- "$STAGING_DIR"
+STAGING_DIR=""
+require_clean "worktree changed during the release build; no tag was created"
+echo "Creating Git tag ${TAG}..."
+git tag -a "$TAG" -m "Release ${TAG}"
+git push --follow-tags
+
+echo "Publishing GitHub release for ${GITHUB_REPOSITORY}..."
+gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY"
+
+echo "Done. Binaries embed ${VERSION} (build ${BUILD_NUMBER}); archives are in ${OUTPUT_DIR}."

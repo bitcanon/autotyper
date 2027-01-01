@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,15 +18,16 @@ import (
 
 // SessionOptions configures an interactive session run by RunSession.
 type SessionOptions struct {
-	Command   string        // program to start, e.g. "natt"
-	Inputs    []string      // lines typed into the session
-	Cols      int           // terminal width
-	Rows      int           // terminal height
-	CharDelay time.Duration // delay between typed characters
-	PreDelay  time.Duration // delay before typing each line
-	PostDelay time.Duration // delay after each line is submitted
-	Out       io.Writer     // where session output is shown
-	Recorder  io.Writer     // optional extra sink for session output
+	Command        string        // program to start, e.g. "natt"
+	Inputs         []string      // lines typed into the session
+	Cols           int           // terminal width
+	Rows           int           // terminal height
+	CharDelay      time.Duration // delay between typed characters
+	PreDelay       time.Duration // delay before typing each line
+	PostDelay      time.Duration // delay after each line is submitted
+	Out            io.Writer     // where session output is shown
+	Recorder       io.Writer     // optional extra sink for session output
+	BeforeShutdown func()        // called after the final input delay, before Ctrl-D
 }
 
 // RunSession starts opts.Command in a pseudo-terminal and types each input
@@ -45,12 +47,16 @@ func RunSession(opts SessionOptions) error {
 	if opts.Recorder != nil {
 		sinks = append(sinks, opts.Recorder)
 	}
+	// Take the shutdown snapshot between complete PTY output chunks.
+	var outputMu sync.Mutex
 	copyDone := make(chan error, 1)
 	go func() {
 		filter := &terminalQueryFilter{output: io.MultiWriter(sinks...), replies: ptyReplies{ptmx}}
-		_, err := io.Copy(filter, ptyOutput{ptmx})
+		_, err := io.Copy(&lockedSessionWriter{mu: &outputMu, out: filter}, ptyOutput{ptmx})
 		if err == nil {
+			outputMu.Lock()
 			err = filter.Flush()
+			outputMu.Unlock()
 		}
 		copyDone <- err
 	}()
@@ -64,6 +70,7 @@ func RunSession(opts SessionOptions) error {
 		}
 	}
 
+	sentInput := false
 	for _, line := range opts.Inputs {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -78,7 +85,14 @@ func RunSession(opts SessionOptions) error {
 		if _, err := ptmx.WriteString("\r"); err != nil {
 			return err
 		}
+		sentInput = true
 		sleep(opts.PostDelay)
+	}
+
+	if sentInput && opts.BeforeShutdown != nil {
+		outputMu.Lock()
+		opts.BeforeShutdown()
+		outputMu.Unlock()
 	}
 
 	// Ask the program to quit with Ctrl-D, then force it if it lingers
@@ -98,6 +112,17 @@ func RunSession(opts SessionOptions) error {
 		return fmt.Errorf("timed out waiting for session output")
 	}
 	return nil
+}
+
+type lockedSessionWriter struct {
+	mu  *sync.Mutex
+	out io.Writer
+}
+
+func (w *lockedSessionWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
 }
 
 type ptyOutput struct{ io.Reader }

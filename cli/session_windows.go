@@ -10,15 +10,16 @@ import (
 
 // SessionOptions configures an interactive session run by RunSession.
 type SessionOptions struct {
-	Command   string
-	Inputs    []string
-	Cols      int
-	Rows      int
-	CharDelay time.Duration
-	PreDelay  time.Duration
-	PostDelay time.Duration
-	Out       io.Writer
-	Recorder  io.Writer
+	Command        string
+	Inputs         []string
+	Cols           int
+	Rows           int
+	CharDelay      time.Duration
+	PreDelay       time.Duration
+	PostDelay      time.Duration
+	Out            io.Writer
+	Recorder       io.Writer
+	BeforeShutdown func()
 }
 
 // RunSession is not supported on Windows.

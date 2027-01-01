@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -107,12 +108,32 @@ func downloadVerified(url, wantSum, dir, target string) error {
 
 // ConvertCastToGIF renders an asciicast file to a GIF using agg.
 func ConvertCastToGIF(castPath, gifPath string, status io.Writer) error {
+	return convertCastToGIF(castPath, gifPath, status, nil)
+}
+
+// ConvertCastToGIFWithHold preserves the final idle time, up to agg's default
+// five-second idle limit, without adding its default three-second final frame.
+func ConvertCastToGIFWithHold(castPath, gifPath string, status io.Writer, hold time.Duration) error {
+	if hold < 0 {
+		return fmt.Errorf("GIF final hold must not be negative")
+	}
+	// agg can misrender very short final frames at its default frame rate.
+	duration := max(50*time.Millisecond, min(hold, 5*time.Second))
+	return convertCastToGIF(castPath, gifPath, status, &duration)
+}
+
+func convertCastToGIF(castPath, gifPath string, status io.Writer, lastFrameDuration *time.Duration) error {
 	agg, err := EnsureAgg(status)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(status, "Rendering %s...\n", gifPath)
-	cmd := exec.Command(agg, castPath, gifPath)
+	var args []string
+	if lastFrameDuration != nil {
+		args = append(args, "--last-frame-duration", strconv.FormatFloat(lastFrameDuration.Seconds(), 'f', 3, 64))
+	}
+	args = append(args, castPath, gifPath)
+	cmd := exec.Command(agg, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	if err := cmd.Run(); err != nil {

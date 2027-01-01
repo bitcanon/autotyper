@@ -1,3 +1,4 @@
 show project status
 use project getting-started
 show task status
+end

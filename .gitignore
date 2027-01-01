@@ -21,6 +21,7 @@ vendor/
 
 # Ignore binary release artifacts
 release/
+/dist/
 
 # Ignore any generated documentation
 doc/
