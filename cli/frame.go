@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/gif"
+	"math"
 	"os"
 
 	"golang.org/x/image/font"
@@ -287,9 +288,10 @@ func fillCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
 	}
 }
 
-func fillSmoothCircle(img *image.RGBA, cx, cy, r int, c, background color.RGBA) {
+func fillSmoothCircle(img *image.RGBA, cx, cy int, radius float64, c, background color.RGBA) {
 	const samples = 8
 	const levels = 4
+	r := int(math.Ceil(radius))
 	for y := cy - r; y <= cy+r; y++ {
 		for x := cx - r; x <= cx+r; x++ {
 			covered := 0
@@ -297,7 +299,7 @@ func fillSmoothCircle(img *image.RGBA, cx, cy, r int, c, background color.RGBA) 
 				for sx := 0; sx < samples; sx++ {
 					dx := (x-cx)*2*samples + 2*sx + 1 - samples
 					dy := (y-cy)*2*samples + 2*sy + 1 - samples
-					if dx*dx+dy*dy <= 4*samples*samples*r*r {
+					if float64(dx*dx+dy*dy) <= 4*samples*samples*radius*radius {
 						covered++
 					}
 				}
@@ -432,8 +434,9 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 		const (
 			inset   = 20
 			spacing = 30
-			radius  = 9
+			radius  = 8.25
 		)
+		radiusLimit := int(math.Ceil(radius))
 		buttons := []color.RGBA{
 			{255, 92, 96, 255},
 			{250, 200, 0, 255},
@@ -441,12 +444,12 @@ func drawTitlebar(img *image.RGBA, style FrameStyle, theme frameTheme, win image
 		}
 		for i, button := range buttons {
 			x := win.Min.X + inset + i*spacing
-			if x-radius < win.Min.X || x+radius >= win.Max.X {
+			if x-radiusLimit < win.Min.X || x+radiusLimit >= win.Max.X {
 				continue
 			}
 			fillSmoothCircle(img, x, cy, radius, button, theme.bar)
 		}
-		area := image.Rectangle{Min: image.Pt(win.Min.X+inset+2*spacing+radius+15, win.Min.Y), Max: image.Pt(win.Max.X-12, win.Min.Y+frameBarH)}
+		area := image.Rectangle{Min: image.Pt(win.Min.X+inset+2*spacing+radiusLimit+15, win.Min.Y), Max: image.Pt(win.Max.X-12, win.Min.Y+frameBarH)}
 		drawTitle(img, face, title, area, (win.Min.X+win.Max.X)/2, theme.title, theme.bar, true)
 	case FrameGnome:
 		area := image.Rectangle{Min: image.Pt(win.Min.X+12, win.Min.Y), Max: image.Pt(win.Max.X-102, win.Min.Y+frameBarH)}

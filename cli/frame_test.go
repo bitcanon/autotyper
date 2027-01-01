@@ -322,16 +322,26 @@ func TestApplyWindowFrameTitlePalette(t *testing.T) {
 		if len(buttonShades) < 4 || len(buttonShades) > 9 {
 			t.Errorf("button %d has %d shades, want 4–9", i, len(buttonShades))
 		}
-		if bounds.Dx() != 19 || bounds.Dy() != 19 {
-			t.Errorf("button %d bounds = %v, want 19x19", i, bounds)
+		if bounds.Dx() != 17 || bounds.Dy() != 17 {
+			t.Errorf("button %d bounds = %v, want 17x17", i, bounds)
 		}
-		edge := color.RGBAModel.Convert(im.At(cx+8, cy)).(color.RGBA)
+		edge := color.RGBAModel.Convert(im.At(cx+7, cy)).(color.RGBA)
 		if edge != want {
 			t.Errorf("button %d has an unwanted inner border: %v", i, edge)
 		}
-		outer := color.RGBAModel.Convert(im.At(cx+9, cy)).(color.RGBA)
+		outer := color.RGBAModel.Convert(im.At(cx+8, cy)).(color.RGBA)
 		if outer == want || outer == theme.bar {
 			t.Errorf("button %d edge is not antialiased: %v", i, outer)
+		}
+		if i == 0 {
+			var diameter float64
+			for dx := -9; dx <= 9; dx++ {
+				c := color.RGBAModel.Convert(im.At(cx+dx, cy)).(color.RGBA)
+				diameter += float64(int(c.R)-int(theme.bar.R)) / float64(int(want.R)-int(theme.bar.R))
+			}
+			if diameter < 18*0.90 || diameter > 18*0.95 {
+				t.Errorf("button diameter = %.2f pixels, want 5–10%% smaller than 18", diameter)
+			}
 		}
 	}
 }
